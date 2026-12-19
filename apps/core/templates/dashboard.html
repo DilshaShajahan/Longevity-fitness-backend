@@ -1,0 +1,326 @@
+{% verbatim %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Longevity Health - Staff Dashboard</title>
+<style>
+:root{--g:#0B5D4B;--gd:#084636;--l:#EAF4F1;--line:#d6e0dd;--ink:#1b2a27;--mute:#5d6f6b;--red:#b3261e;--bg:#f5f8f7}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
+.hide{display:none!important}
+header{background:var(--g);color:#fff;padding:12px 24px;display:flex;align-items:center;gap:14px}
+header h1{font:600 18px/1 Georgia,"Times New Roman",serif;margin:0;flex:1;letter-spacing:.2px}
+header span{opacity:.85}
+nav{display:flex;gap:2px;padding:0 24px;background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap}
+nav button{border:0;border-bottom:3px solid transparent;background:none;padding:12px 14px;cursor:pointer;font:inherit;color:var(--mute)}
+nav button:hover{color:var(--g)}
+nav button.on{border-color:var(--g);color:var(--g);font-weight:600}
+main{padding:20px 24px;max-width:1120px;margin:0 auto}
+section{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin-bottom:16px}
+h2{font:600 16px/1.2 Georgia,serif;margin:0 0 12px;color:var(--gd)}
+form{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mute);gap:3px}
+input,select{padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit;color:var(--ink);background:#fff;min-width:130px}
+input:focus,select:focus,button:focus-visible{outline:2px solid var(--g);outline-offset:1px}
+.p{background:var(--g);color:#fff;border:0;padding:8px 16px;border-radius:6px;cursor:pointer;font:inherit;font-weight:600}
+.p:hover{background:var(--gd)}
+.s{background:#fff;border:1px solid var(--line);padding:3px 10px;border-radius:6px;cursor:pointer;font:inherit;color:var(--ink)}
+.s:hover{border-color:var(--g);color:var(--g)}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:600;font-size:12px;color:var(--mute)}
+td.act{display:flex;gap:6px}
+.pill{padding:2px 9px;border-radius:99px;font-size:12px;background:var(--l);color:var(--g)}
+.pill.cancelled,.pill.failed,.pill.inactive{background:#fde7e5;color:var(--red)}
+.pill.pending,.pill.processing{background:#fff1cc;color:#7a5800}
+.msg{padding:10px 14px;border-radius:6px;margin-bottom:14px}
+.ok{background:var(--l);color:var(--gd)}
+.err{background:#fde7e5;color:var(--red)}
+.empty{color:var(--mute);padding:8px 0}
+pre{white-space:pre-wrap;font:13px/1.55 Georgia,serif;margin:0}
+#login{max-width:340px;margin:90px auto}
+#login form{flex-direction:column;align-items:stretch}
+.bmi{align-self:center;color:var(--gd);font-weight:600;min-width:150px}
+</style>
+</head>
+<body>
+
+<div id="login">
+  <section>
+    <h2>Longevity Health - staff sign in</h2>
+    <form id="lf">
+      <label>Username<input id="u" autocomplete="username" required></label>
+      <label>Password<input id="pw" type="password" autocomplete="current-password" required></label>
+      <button class="p">Sign in</button>
+      <div id="le" class="msg err hide"></div>
+    </form>
+  </section>
+</div>
+
+<div id="app" class="hide">
+  <header><h1>Longevity Health</h1><span id="who"></span><button class="s" id="out">Sign out</button></header>
+  <nav id="nav"></nav>
+  <main><div id="msg"></div><div id="view"></div></main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const API = '/api/v1/';
+const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const TABS = [['sessions','Sessions'],['clients','Clients'],['trainers','Trainers'],['assessments','Assessments'],['readings','Device readings']];
+let token = sessionStorage.getItem('tok'), cur = '', clients = [], trainers = [], pollTimer = null;
+
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pill = s => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const when = x => { const f = d => new Date(d).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}); return `${f(x.start_time)} - ${new Date(x.end_time).toLocaleTimeString([], {timeStyle:'short'})}`; };
+const name = (list, id) => { const p = list.find(i => i.id === id); return p ? esc(p.first_name + ' ' + p.last_name) : '#' + esc(id); };
+const opts = (list, label, blank) => (blank ? '<option value="">' + blank + '</option>' : '') + list.map(i => `<option value="${i.id}">${esc(label(i))}</option>`).join('');
+const table = (head, rows) => rows.length
+  ? `<div class="wrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => i === r.length - 1 && head[i] === '' ? `<td class="act">${c}</td>` : `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+  : '<div class="empty">Nothing here yet.</div>';
+
+function note(text, ok) { $('#msg').innerHTML = text ? `<div class="msg ${ok ? 'ok' : 'err'}">${esc(text)}</div>` : ''; }
+function fmt(d, status) {
+  if (!d || typeof d !== 'object') return 'Request failed (' + status + ').';
+  if (d.detail) return d.detail;
+  return Object.entries(d).map(([k, v]) => k + ': ' + [].concat(v).join(' ')).join('  |  ');
+}
+
+async function api(path, opt = {}) {
+  const r = await fetch(path.startsWith('/') ? path : API + path, {
+    ...opt,
+    headers: { Authorization: 'Token ' + token, ...(opt.body ? {'Content-Type': 'application/json'} : {}) }
+  });
+  if (r.status === 401) { logout(); throw new Error('Session expired - please sign in again.'); }
+  if (r.status === 204) return null;
+  const data = (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.blob();
+  if (!r.ok) throw new Error(fmt(data, r.status));
+  return data;
+}
+async function all(path) {
+  let out = [], url = path;
+  while (url) {
+    const d = await api(url);
+    out = out.concat(d.results);
+    url = d.next ? (u => u.pathname + u.search)(new URL(d.next)) : null;
+  }
+  return out;
+}
+const send = (path, method, body) => api(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+const run = fn => fn().catch(e => note(e.message, false));
+const clean = d => Object.fromEntries(Object.entries(d).filter(([, v]) => v !== ''));
+async function refs() { [clients, trainers] = await Promise.all([all('clients/'), all('trainers/')]); }
+
+/* ---------- auth ---------- */
+$('#lf').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await fetch(API + 'auth/token/', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ username: $('#u').value, password: $('#pw').value }) });
+    if (!r.ok) throw new Error('Wrong username or password.');
+    token = (await r.json()).token;
+    sessionStorage.setItem('tok', token);
+    $('#pw').value = '';
+    start($('#u').value);
+  } catch (x) { $('#le').textContent = x.message; $('#le').classList.remove('hide'); }
+};
+function logout() {
+  sessionStorage.removeItem('tok'); token = null; clearTimeout(pollTimer);
+  $('#app').classList.add('hide'); $('#login').classList.remove('hide');
+}
+$('#out').onclick = logout;
+
+async function start(user) {
+  $('#login').classList.add('hide'); $('#app').classList.remove('hide');
+  $('#who').textContent = user || '';
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('');
+  await run(async () => { await refs(); await go('sessions'); });
+}
+async function go(tab, keepNote) {
+  clearTimeout(pollTimer); cur = tab;
+  if (!keepNote) note('');
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  await views[tab]();
+}
+
+/* ---------- views ---------- */
+const views = {
+  async sessions() {
+    const rows = await all('sessions/');
+    $('#view').innerHTML = `
+    <section><h2>Book a session</h2>
+      <form id="fSession">
+        <label>Client<select name="client" required>${opts(clients.filter(c => c.is_active), c => c.first_name + ' ' + c.last_name)}</select></label>
+        <label>Trainer<select name="trainer" required>${opts(trainers.filter(t => t.is_active), t => t.first_name + ' ' + t.last_name)}</select></label>
+        <label>Start<input type="datetime-local" name="start_time" required></label>
+        <label>End<input type="datetime-local" name="end_time" required></label>
+        <button class="p">Book session</button>
+      </form></section>
+    <section><h2>Sessions</h2>${table(['#','Client','Trainer','When','Status',''], rows.map(s => [
+      s.id, esc(s.client_name), esc(s.trainer_name), esc(when(s)), pill(s.status),
+      s.status === 'scheduled' ? `<button class="s" data-cancel="${s.id}">Cancel</button><button class="s" data-done="${s.id}">Complete</button>` : ''
+    ]))}</section>`;
+  },
+
+  async clients() {
+    await refs();
+    $('#view').innerHTML = `
+    <section><h2>Add a client</h2>
+      <form id="fClient">
+        <label>First name<input name="first_name" required></label>
+        <label>Last name<input name="last_name" required></label>
+        <label>Email<input name="email" type="email" required></label>
+        <label>Phone<input name="phone" placeholder="+91..."></label>
+        <label>Date of birth<input name="date_of_birth" type="date" required></label>
+        <label>Gender<select name="gender"><option value="">-</option><option value="female">Female</option><option value="male">Male</option><option value="other">Other</option><option value="prefer_not_to_say">Prefer not to say</option></select></label>
+        <button class="p">Add client</button>
+      </form></section>
+    <section><h2>Clients</h2>${table(['#','Name','Email','Phone','Status',''], clients.map(c => [
+      c.id, esc(c.first_name + ' ' + c.last_name), esc(c.email), esc(c.phone), pill(c.is_active ? 'active' : 'inactive'),
+      `<button class="s" data-toggle="clients" data-id="${c.id}" data-on="${c.is_active}">${c.is_active ? 'Deactivate' : 'Activate'}</button>`
+    ]))}</section>`;
+  },
+
+  async trainers() {
+    await refs();
+    const av = await all('trainer-availability/');
+    $('#view').innerHTML = `
+    <section><h2>Add a trainer</h2>
+      <form id="fTrainer">
+        <label>First name<input name="first_name" required></label>
+        <label>Last name<input name="last_name" required></label>
+        <label>Email<input name="email" type="email" required></label>
+        <label>Phone<input name="phone" placeholder="+91..."></label>
+        <label>Specialization<input name="specialization"></label>
+        <button class="p">Add trainer</button>
+      </form></section>
+    <section><h2>Trainers</h2>${table(['#','Name','Email','Specialization','Status',''], trainers.map(t => [
+      t.id, esc(t.first_name + ' ' + t.last_name), esc(t.email), esc(t.specialization), pill(t.is_active ? 'active' : 'inactive'),
+      `<button class="s" data-toggle="trainers" data-id="${t.id}" data-on="${t.is_active}">${t.is_active ? 'Deactivate' : 'Activate'}</button>`
+    ]))}</section>
+    <section><h2>Weekly working hours</h2>
+      <form id="fAvail">
+        <label>Trainer<select name="trainer" required>${opts(trainers, t => t.first_name + ' ' + t.last_name)}</select></label>
+        <label>Day<select name="weekday">${DAYS.map((d, i) => `<option value="${i}">${d}</option>`).join('')}</select></label>
+        <label>From<input type="time" name="start_time" value="09:00" required></label>
+        <label>To<input type="time" name="end_time" value="17:00" required></label>
+        <button class="p">Add hours</button>
+      </form><br>
+      ${table(['Trainer','Day','From','To',''], av.map(a => [
+        name(trainers, a.trainer), esc(a.weekday_display), esc(a.start_time.slice(0, 5)), esc(a.end_time.slice(0, 5)),
+        `<button class="s" data-delavail="${a.id}">Remove</button>`
+      ]))}</section>`;
+  },
+
+  async assessments() {
+    await refs();
+    const rows = await all('assessments/');
+    $('#view').innerHTML = `
+    <section id="sum" class="hide"></section>
+    <section><h2>New assessment</h2>
+      <form id="fAssess">
+        <label>Client<select name="client" required>${opts(clients.filter(c => c.is_active), c => c.first_name + ' ' + c.last_name)}</select></label>
+        <label>Trainer<select name="trainer">${opts(trainers.filter(t => t.is_active), t => t.first_name + ' ' + t.last_name, '(none)')}</select></label>
+        <label>Weight (kg)<input name="weight_kg" type="number" step="0.01" required></label>
+        <label>Height (cm)<input name="height_cm" type="number" step="0.01" required></label>
+        <label>Body fat (%)<input name="body_fat_percentage" type="number" step="0.01" required></label>
+        <label>Muscle mass (kg)<input name="muscle_mass_kg" type="number" step="0.01" required></label>
+        <span class="bmi" id="bmi">BMI: -</span>
+        <button class="p">Save assessment</button>
+      </form></section>
+    <section><h2>Assessments and reports</h2>${table(['#','Client','Date','Weight','BMI','Report',''], rows.map(a => {
+      const st = a.report_status;
+      let act = '';
+      if (!st || st === 'failed') act = `<button class="s" data-report="${a.id}">Generate report</button>`;
+      else if (st === 'completed') act = `<button class="s" data-dl="${a.id}">Download PDF</button><button class="s" data-summary="${a.id}">Summary</button><button class="s" data-regen="${a.id}">Regenerate</button>`;
+      return [a.id, name(clients, a.client), esc(new Date(a.assessed_at).toLocaleDateString()), esc(a.weight_kg) + ' kg',
+        esc(a.bmi) + ' (' + esc(a.bmi_category) + ')', st ? pill(st) : '<span class="empty">none</span>', act];
+    }))}</section>`;
+    if (rows.some(a => a.report_status === 'pending' || a.report_status === 'processing'))
+      pollTimer = setTimeout(() => cur === 'assessments' && go('assessments', true), 2500);
+  },
+
+  async readings() {
+    const sessions = await all('sessions/');
+    const sid = $('#sid') ? $('#sid').value : '';
+    const rows = await all('device-readings/' + (sid ? '?session=' + encodeURIComponent(sid) : ''));
+    $('#view').innerHTML = `
+    <section><h2>Device readings</h2>
+      <form onsubmit="return false"><label>Session
+        <select id="sid"><option value="">All sessions</option>${sessions.map(s => `<option value="${s.id}">#${s.id} - ${esc(s.client_name)}</option>`).join('')}</select>
+      </label></form><br>
+      ${table(['#','Device','Session','Intensity','Duration','Temp','Recorded'], rows.map(r => [
+        r.id, esc(r.device_id), '#' + esc(r.session), esc(r.intensity) + '%', esc(r.duration_seconds) + ' s',
+        esc(r.temperature_celsius) + ' C', esc(new Date(r.recorded_at).toLocaleString())
+      ]))}</section>`;
+    $('#sid').value = sid;
+    $('#sid').onchange = () => run(() => views.readings());
+  }
+};
+
+/* ---------- actions ---------- */
+const forms = {
+  fSession: async d => { await send('sessions/', 'POST', d); await go('sessions', true); note('Session booked.', true); },
+  fClient: async d => { await send('clients/', 'POST', clean(d)); await go('clients', true); note('Client added.', true); },
+  fTrainer: async d => { await send('trainers/', 'POST', clean(d)); await go('trainers', true); note('Trainer added.', true); },
+  fAvail: async d => { await send('trainer-availability/', 'POST', d); await go('trainers', true); note('Working hours added.', true); },
+  fAssess: async d => { await send('assessments/', 'POST', clean(d)); await go('assessments', true); note('Assessment saved.', true); }
+};
+$('#view').addEventListener('submit', e => {
+  const fn = forms[e.target.id];
+  if (!fn) return;
+  e.preventDefault();
+  run(() => fn(Object.fromEntries(new FormData(e.target))));
+});
+
+$('#view').addEventListener('input', () => {
+  const f = $('#fAssess'); if (!f) return;
+  const w = parseFloat(f.weight_kg.value), h = parseFloat(f.height_cm.value);
+  $('#bmi').textContent = w > 0 && h > 0 ? 'BMI: ' + (w / ((h / 100) ** 2)).toFixed(1) : 'BMI: -';
+});
+
+$('#nav').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) run(() => go(t)); });
+
+$('#view').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.cancel) run(async () => {
+    const why = prompt('Reason for cancelling (optional):');
+    if (why === null) return;
+    await send(`sessions/${d.cancel}/cancel/`, 'POST', { reason: why });
+    await go('sessions', true); note('Session cancelled.', true);
+  });
+  else if (d.done) run(async () => { await send(`sessions/${d.done}/complete/`, 'POST'); await go('sessions', true); note('Session marked completed.', true); });
+  else if (d.toggle) run(async () => {
+    await send(`${d.toggle}/${d.id}/`, 'PATCH', { is_active: d.on !== 'true' });
+    await go(d.toggle, true); note('Updated.', true);
+  });
+  else if (d.delavail) run(async () => {
+    if (!confirm('Remove these working hours?')) return;
+    await send(`trainer-availability/${d.delavail}/`, 'DELETE'); await go('trainers', true); note('Working hours removed.', true);
+  });
+  else if (d.report || d.regen) run(async () => {
+    const id = d.report || d.regen;
+    await send(`assessments/${id}/report/${d.regen ? '?regenerate=true' : ''}`, 'POST');
+    await go('assessments', true); note('Report requested - it is being built in the background.', true);
+  });
+  else if (d.dl) run(async () => {
+    const blob = await api(`assessments/${d.dl}/report/download/`);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `fitness-assessment-${d.dl}.pdf`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  else if (d.summary) run(async () => {
+    const r = await api(`assessments/${d.summary}/report/`);
+    const box = $('#sum');
+    box.innerHTML = `<h2>Summary for assessment #${esc(d.summary)}</h2><pre>${esc(r.summary)}</pre>`;
+    box.classList.remove('hide'); box.scrollIntoView({ behavior: 'smooth' });
+  });
+});
+
+if (token) start();
+</script>
+</body>
+</html>
+{% endverbatim %}
